@@ -8,8 +8,9 @@ import { join } from 'node:path';
 import { isAbsolute } from 'node:path';
 import { MANUSCRIPT_EXPORT_FORMAT, parseManuscriptExport } from '@ocedo-apps/storycore';
 
-const apps = new Set(['storybook', 'sandbox', 'comic']);
-const shareReaders = new Set(['sandbox', 'comic']);
+const shareReaders = new Set(['sandbox', 'comic', 'audiobook']);
+const apps = new Set(['storybook', ...shareReaders]);
+const appKeysSchema = "(key_hash TEXT PRIMARY KEY, app TEXT NOT NULL CHECK(app IN ('storybook','sandbox','comic','audiobook')))";
 const MAX_SHARED_MANUSCRIPT_BYTES = 20_000_000;
 const MAX_PRIVATE_MANUSCRIPT_BYTES = 50_000_000;
 const digest = token => createHash('sha256').update(token).digest();
@@ -31,7 +32,7 @@ export function openCore(path) {
   const db = new DatabaseSync(path);
   db.exec(`PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS app_keys (key_hash TEXT PRIMARY KEY, app TEXT NOT NULL CHECK(app IN ('storybook','sandbox','comic')));
+    CREATE TABLE IF NOT EXISTS app_keys ${appKeysSchema};
     CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, owner_app TEXT NOT NULL CHECK(owner_app IN ('storybook','sandbox','comic')), kind TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS grants (workspace_id TEXT NOT NULL REFERENCES workspaces(id), reader_app TEXT NOT NULL, PRIMARY KEY(workspace_id,reader_app));
     CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id), entity_id TEXT, source_revision TEXT, revision INTEGER NOT NULL, body TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -64,6 +65,16 @@ export function openCore(path) {
     try { const result = fn(); db.exec('COMMIT'); return result; }
     catch (error) { db.exec('ROLLBACK'); throw error; }
   };
+  const hasAudiobookKeys = () => get("SELECT sql FROM sqlite_schema WHERE name='app_keys' AND type='table'").sql.includes("'audiobook'");
+  if (!hasAudiobookKeys()) {
+    transaction(() => {
+      if (hasAudiobookKeys()) return;
+      db.exec(`CREATE TABLE app_keys_new ${appKeysSchema};
+        INSERT INTO app_keys_new(key_hash, app) SELECT key_hash, app FROM app_keys;
+        DROP TABLE app_keys;
+        ALTER TABLE app_keys_new RENAME TO app_keys;`);
+    });
+  }
   const audit = (app, action, id) => run('INSERT INTO audit(app,action,resource_id,at) VALUES(?,?,?,?)', app, action, id, new Date().toISOString());
   const workspace = id => get('SELECT * FROM workspaces WHERE id=?', id) ?? fail(404, 'Workspace not found');
   const authorize = (app, id, operation) => {
@@ -183,6 +194,7 @@ export function openCore(path) {
     },
     listWorkspaces(app) { return all("SELECT w.* FROM workspaces w WHERE w.owner_app=? OR (w.kind!='private-snapshot' AND EXISTS (SELECT 1 FROM grants g WHERE g.workspace_id=w.id AND g.reader_app=?))", app, app); },
     createWorkspace(app, input) {
+      if (app === 'audiobook') fail(403, 'Audiobook can only read shared workspaces');
       const kind = required(input.kind, 'kind');
       const projectId = input.projectId == null ? null : required(input.projectId, 'projectId');
       if (kind === 'shared-manuscript') fail(403, 'Use the manuscript publication route');
@@ -458,7 +470,8 @@ export function createCoreServer(core, { mediaDir, adminBackup } = {}) {
       if (url.pathname.startsWith('/v1/pairing')) {
         const host = req.headers.host ?? '';
         if (!/^(127\.0\.0\.1|localhost):[0-9]{1,5}$/.test(host) || req.headers.origin || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) fail(403, 'Native local pairing only');
-        if (req.method !== 'POST' || req.headers['content-type'] !== 'application/json') fail(405, 'POST JSON required');
+        const mediaType = req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase();
+        if (req.method !== 'POST' || mediaType !== 'application/json') fail(405, 'POST JSON required');
         const chunks = []; let size = 0;
         for await (const chunk of req) { size += chunk.length; if (size > 1024) fail(413, 'Request too large'); chunks.push(chunk); }
         let input; try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { fail(400, 'Invalid JSON'); }

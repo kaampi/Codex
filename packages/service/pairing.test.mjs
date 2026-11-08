@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { openCore, createCoreServer } from './core.mjs';
 import { createPairing } from './pairing.mjs';
 
@@ -27,22 +29,36 @@ test('pairing requires approval, private proof, expiry and single-use claim', ()
   assert.throws(() => pairing.begin('admin'));
 });
 
-test('only the administrator can approve and browser-origin requests cannot initiate pairing', async () => {
+test('Audiobook pairing requires local admin approval and preserves existing app keys', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'kaampi-pair-'));
-  const core = openCore(join(dir, 'core.db'));
-  const admin = core.provisionAdmin(), app = core.provision('sandbox');
+  const path = join(dir, 'core.db');
+  const legacy = new DatabaseSync(path);
+  legacy.exec("CREATE TABLE app_keys (key_hash TEXT PRIMARY KEY, app TEXT NOT NULL CHECK(app IN ('storybook','sandbox','comic')))");
+  const app = 'a'.repeat(64);
+  legacy.prepare('INSERT INTO app_keys VALUES (?, ?)').run(createHash('sha256').update(app).digest('hex'), 'sandbox');
+  legacy.close();
+  const core = openCore(path);
+  const admin = core.provisionAdmin();
   const server = createCoreServer(core);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const post = (path, body, headers={}) => fetch(base+path,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)});
+  const post = (path, body, headers={}) => fetch(base+path,{method:'POST',headers:{'content-type':'application/json; charset=utf-8',...headers},body:JSON.stringify(body)});
   try {
-    assert.equal((await post('/v1/pairing',{app:'sandbox'},{origin:'https://example.com'})).status,403);
-    const attempt = await (await post('/v1/pairing',{app:'sandbox'})).json();
+    assert.equal(core.authenticate(app), 'sandbox');
+    assert.equal((await post('/v1/pairing',{app:'audiobook'},{origin:'https://example.com'})).status,403);
+    assert.equal((await post('/v1/pairing',{app:'audiobook'},{'content-type':'text/plain'})).status,405);
+    const attempt = await (await post('/v1/pairing',{app:'audiobook'})).json();
+    assert.equal(attempt.appName, 'kaampi Audiobook');
     assert.equal((await post('/admin/api/pairing',{id:attempt.id,approved:true},{authorization:`Bearer ${app}`})).status,401);
     assert.equal((await post('/admin/api/pairing',{id:attempt.id,approved:true},{authorization:`Bearer ${admin}`})).status,200);
     const claimed = await (await post(`/v1/pairing/${attempt.id}/claim`,{secret:attempt.secret})).json();
     assert.equal(claimed.state,'connected');
-    assert.equal(core.authenticate(claimed.token),'sandbox');
+    assert.equal(core.authenticate(claimed.token),'audiobook');
     assert.equal((await post(`/v1/pairing/${attempt.id}/claim`,{secret:attempt.secret})).status,404);
+    const reopened = openCore(path);
+    try {
+      assert.equal(reopened.authenticate(app), 'sandbox');
+      assert.equal(reopened.authenticate(claimed.token), 'audiobook');
+    } finally { reopened.close(); }
   } finally { await new Promise(resolve=>server.close(resolve));core.close();rmSync(dir,{recursive:true,force:true}); }
 });

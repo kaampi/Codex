@@ -1,6 +1,6 @@
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
-const names = { sandbox: 'kaampi Explore', storybook: 'kaampi Write', comic: 'kaampi Comic' };
+const names = { sandbox: 'kaampi Explore', storybook: 'kaampi Write', comic: 'kaampi Comic', audiobook: 'kaampi Audiobook' };
 const hash = secret => createHash('sha256').update(secret).digest();
 
 /** Pending attempts deliberately live only in memory and expire across service restarts. */

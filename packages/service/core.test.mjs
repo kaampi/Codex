@@ -256,7 +256,7 @@ test('private manuscripts can be listed for Import Codex book on a machine witho
 test('shared manuscript publishing stores only a validated projection and atomically changes readers', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'core-shared-manuscript-'));
   const core = openCore(join(dir, 'core.db'));
-  const tokens = Object.fromEntries(['storybook', 'sandbox', 'comic'].map(app => [app, core.provision(app)]));
+  const tokens = Object.fromEntries(['storybook', 'sandbox', 'comic', 'audiobook'].map(app => [app, core.provision(app)]));
   const server = createCoreServer(core);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -293,14 +293,14 @@ test('shared manuscript publishing stores only a validated projection and atomic
 
     const published = await call('storybook', 'PUT', route, {
       manuscript: { ...manuscript, brainstorm: 'Secret root field', chapters: manuscript.chapters.map(chapter => ({ ...chapter, privateNotes: 'Secret chapter field' })) },
-      readers: ['sandbox']
+      readers: ['sandbox', 'audiobook']
     });
     assert.equal(published.status, 200);
     const { workspace, record } = published.body;
     assert.equal(workspace.kind, 'shared-manuscript');
     assert.notEqual(workspace.id, privateWs.id);
     assert.equal(record.revision, 1);
-    assert.deepEqual((await call('storybook', 'GET', access)).body, { projectId, exists: true, readers: ['sandbox'] });
+    assert.deepEqual((await call('storybook', 'GET', access)).body, { projectId, exists: true, readers: ['audiobook', 'sandbox'] });
     assert.equal(record.body.synopsis, 'The full synopsis.');
     assert.deepEqual(record.body.chapters.map(chapter => chapter.prose), ['Entire chapter one.', 'Entire chapter two.']);
     assert.equal(JSON.stringify(record.body).includes('Secret'), false);
@@ -312,6 +312,11 @@ test('shared manuscript publishing stores only a validated projection and atomic
     assert.equal((await call('comic', 'GET', '/v1/shared-manuscripts')).body.length, 0);
     assert.equal((await call('comic', 'GET', '/v1/workspaces')).body.length, 0);
     assert.equal((await call('sandbox', 'GET', `/v1/records/${record.id}`)).status, 200);
+    assert.deepEqual((await call('audiobook', 'GET', '/v1/shared-manuscripts')).body, catalog);
+    assert.deepEqual((await call('audiobook', 'GET', `/v1/records/${record.id}`)).body, record);
+    assert.equal((await call('audiobook', 'GET', `/v1/workspaces/${privateWs.id}/records`)).status, 403);
+    assert.equal((await call('audiobook', 'POST', '/v1/workspaces', { kind: 'audiobook' })).status, 403);
+    assert.equal((await call('audiobook', 'PUT', `/v1/records/${record.id}`, { expectedRevision: 1, body: manuscript })).status, 403);
     assert.equal((await call('sandbox', 'GET', `/v1/workspaces/${privateWs.id}/records`)).status, 403);
     assert.equal((await call('sandbox', 'POST', `/v1/workspaces/${workspace.id}/records`, { body: manuscript })).status, 403);
     assert.equal((await call('storybook', 'POST', `/v1/workspaces/${workspace.id}/records`, { body: { brainstorm: 'Secret' } })).status, 403);
@@ -320,6 +325,8 @@ test('shared manuscript publishing stores only a validated projection and atomic
     const repeated = await call('storybook', 'PUT', route, { manuscript: { ...manuscript, exportedAt: '2026-10-27T01:00:00.000Z' }, readers: ['sandbox'] });
     assert.equal(repeated.status, 200);
     assert.equal(repeated.body.record.revision, 1);
+    assert.deepEqual((await call('audiobook', 'GET', '/v1/shared-manuscripts')).body, []);
+    assert.equal((await call('audiobook', 'GET', `/v1/records/${record.id}`)).status, 403);
 
     const invalid = await call('storybook', 'PUT', route, { manuscript: { ...manuscript, sourceBookId: 'other' }, readers: ['comic'] });
     assert.equal(invalid.status, 400);
