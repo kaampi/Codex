@@ -14,7 +14,7 @@
     "@ocedo-apps/storycore": "file:../.."
   },
   "devDependencies": {
-    "esbuild": "^0.24.0",
+    "esbuild": "0.28.2",
     "postject": "^1.0.0-alpha.6"
   }
 }
