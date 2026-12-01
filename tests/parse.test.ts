@@ -125,3 +125,20 @@ describe("parseManuscriptExport", () => {
     ]);
   });
 });
+
+// Dependency migration regression: preserve the wire contract and parser codes.
+describe("Zod migration compatibility", () => {
+  it("strips unknown fields without modifying the input", () => {
+    const input = { ...validExport, futureField: true, chapters: validExport.chapters.map(ch => ({ ...ch, futureField: true })) };
+    expect(parseManuscriptExport(input)).toEqual(validExport);
+    expect(input.futureField).toBe(true);
+    expect(input.chapters[0]?.futureField).toBe(true);
+  });
+  it("rejects negative sequence indexes with the stable invalid code", () => {
+    const input = { ...validExport, chapters: validExport.chapters.map(ch => ({ ...ch, sequence_index: -1 })) };
+    expect(() => parseManuscriptExport(input)).toThrow(ManuscriptExportError);
+    try { parseManuscriptExport(input); } catch (error) {
+      expect((error as ManuscriptExportError).code).toBe("invalid");
+    }
+  });
+});
